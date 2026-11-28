@@ -1,0 +1,10 @@
+services:
+  panda-strokes:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: panda-strokes:latest
+    container_name: panda-strokes
+    ports:
+      - "${PORT:-8080}:80"
+    restart: unless-stopped
