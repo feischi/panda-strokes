@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Lightbulb, RotateCcw } from 'lucide-react';
 
 const MODES = [
@@ -24,7 +25,34 @@ const MODES = [
   },
 ];
 
-export default function ModeControls({ mode, onChangeMode, onReplay, onHint }) {
+export default function ModeControls({
+  mode,
+  isCompleted = false,
+  onChangeMode,
+  onReplay,
+  onHint,
+}) {
+  const radioRefs = useRef([]);
+
+  const handleRadioKeyDown = (event, index) => {
+    let nextIndex = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % MODES.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + MODES.length) % MODES.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = MODES.length - 1;
+    }
+
+    if (nextIndex !== null) {
+      event.preventDefault();
+      onChangeMode(MODES[nextIndex].id);
+      radioRefs.current[nextIndex]?.focus();
+    }
+  };
+
   return (
     <div className="w-full space-y-2.5">
       {/* Three Learning Modes */}
@@ -33,15 +61,20 @@ export default function ModeControls({ mode, onChangeMode, onReplay, onHint }) {
         role="radiogroup"
         aria-label="Learning mode"
       >
-        {MODES.map((m) => {
+        {MODES.map((m, index) => {
           const isActive = mode === m.id;
           return (
             <button
               key={m.id}
+              ref={(el) => {
+                radioRefs.current[index] = el;
+              }}
               type="button"
               role="radio"
               aria-checked={isActive}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => onChangeMode(m.id)}
+              onKeyDown={(e) => handleRadioKeyDown(e, index)}
               className={`flex flex-col items-center justify-center rounded-2xl border-2 px-2 py-2.5 text-center transition cursor-pointer active:scale-95 ${
                 isActive
                   ? m.activeClass
@@ -80,7 +113,7 @@ export default function ModeControls({ mode, onChangeMode, onReplay, onHint }) {
         <button
           type="button"
           onClick={onHint}
-          disabled={mode === 'watch'}
+          disabled={mode === 'watch' || isCompleted}
           className="flex items-center justify-center gap-2 rounded-2xl border-2 border-amber-300 bg-amber-50 px-4 py-2.5 text-sm sm:text-base font-bold text-amber-900 hover:bg-amber-100 active:scale-95 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
         >
           <Lightbulb className="h-4 w-4 text-amber-500" aria-hidden="true" />

@@ -1,53 +1,30 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Lock, Sparkles, Star, Trophy, X } from 'lucide-react';
-import { CHARACTERS, PACKS } from '../data/curriculum';
+import { fetchCurriculumBook } from '../api/client';
+import { attachDialogDismissListeners, closeTopLayer } from '../utils/dialog';
 
-let supportsDisplayTransition;
-
-function canTransitionDisplay() {
-  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
-  if (
-    typeof window === 'undefined' ||
-    !window.CSS?.supports?.('transition-behavior', 'allow-discrete') ||
-    !document.body
-  ) {
-    return false;
-  }
-  const probe = document.createElement('div');
-  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
-  document.body.appendChild(probe);
-  getComputedStyle(probe).display;
-  probe.style.display = 'none';
-  supportsDisplayTransition = getComputedStyle(probe).display === 'block';
-  probe.remove();
-  return supportsDisplayTransition;
-}
-
-function supportsTopLayerExit() {
-  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
-}
-
-async function closeTopLayer(dialog) {
-  if (!dialog.open) return;
-  if (!supportsTopLayerExit()) {
-    dialog.setAttribute('data-closing', '');
-    const animations = dialog.getAnimations({ subtree: true });
-    if (animations.length > 0) {
-      await Promise.race([
-        Promise.allSettled(animations.map((a) => a.finished)),
-        new Promise((resolve) => setTimeout(resolve, 400)),
-      ]);
-    }
-    if (!dialog.hasAttribute('data-closing')) return;
-    dialog.removeAttribute('data-closing');
-  }
-  if (dialog.open) {
-    dialog.close();
-  }
-}
-
-export default function StickerModal({ isOpen, onClose, progress, onSelectCharacter }) {
+export default function StickerModal({
+  isOpen,
+  onClose,
+  books,
+  activeBookId,
+  scope,
+  progress,
+  totalCharacters = 2999,
+  totalStars = 0,
+  totalPractices = 0,
+  onSelectCharacterFromBook,
+}) {
   const dialogRef = useRef(null);
+  const [selectedBookId, setSelectedBookId] = useState(activeBookId || '1a');
+  const [bookData, setBookData] = useState(null);
+  const [isLoadingBook, setIsLoadingBook] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && activeBookId) {
+      setSelectedBookId(activeBookId);
+    }
+  }, [isOpen, activeBookId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -63,57 +40,43 @@ export default function StickerModal({ isOpen, onClose, progress, onSelectCharac
     }
   }, [isOpen]);
 
-  // Intercept Esc/cancel and handle light-dismiss fallback when closedBy is unsupported
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return undefined;
-
-    const handleCancel = (event) => {
-      event.preventDefault();
-      onClose();
-    };
-    dialog.addEventListener('cancel', handleCancel);
-
-    if ('closedBy' in HTMLDialogElement.prototype) {
-      return () => {
-        dialog.removeEventListener('cancel', handleCancel);
-      };
-    }
-
-    const isOutside = (e) => {
-      const r = dialog.getBoundingClientRect();
-      return (
-        e.clientX < r.left ||
-        e.clientX > r.right ||
-        e.clientY < r.top ||
-        e.clientY > r.bottom
-      );
-    };
-
-    let pressedOutside = false;
-    const handlePointerDown = (e) => {
-      pressedOutside = isOutside(e);
-    };
-    const handlePointerUp = (e) => {
-      if (pressedOutside && isOutside(e)) {
-        onClose();
-      }
-      pressedOutside = false;
-    };
-
-    dialog.addEventListener('pointerdown', handlePointerDown);
-    dialog.addEventListener('pointerup', handlePointerUp);
-
-    return () => {
-      dialog.removeEventListener('cancel', handleCancel);
-      dialog.removeEventListener('pointerdown', handlePointerDown);
-      dialog.removeEventListener('pointerup', handlePointerUp);
-    };
+    return attachDialogDismissListeners(dialog, onClose);
   }, [onClose]);
 
-  const unlockedCount = CHARACTERS.filter((c) => progress[c.char]?.unlocked).length;
-  const totalStars = CHARACTERS.reduce((sum, c) => sum + (progress[c.char]?.stars || 0), 0);
-  const maxStars = CHARACTERS.length * 3;
+  useEffect(() => {
+    if (!isOpen || !selectedBookId) return undefined;
+
+    let cancelled = false;
+    setIsLoadingBook(true);
+    fetchCurriculumBook(selectedBookId, { scope })
+      .then((data) => {
+        if (!cancelled) {
+          setBookData(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBookData(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingBook(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, selectedBookId, scope]);
+
+  const unlockedCount = Object.values(progress).filter(
+    (entry) => Boolean(entry?.unlocked) || (entry?.stars || 0) > 0
+  ).length;
+  const maxStars = totalCharacters * 3;
 
   return (
     <dialog
@@ -123,7 +86,7 @@ export default function StickerModal({ isOpen, onClose, progress, onSelectCharac
         if (isOpen) onClose();
       }}
       aria-labelledby="sticker-modal-title"
-      className="sticker-dialog m-auto w-[min(94vw,680px)] max-h-[88vh] rounded-3xl border-4 border-amber-300 bg-amber-50 p-0 shadow-2xl"
+      className="sticker-dialog m-auto w-[min(94vw,720px)] max-h-[88vh] rounded-3xl border-4 border-amber-300 bg-amber-50 p-0 shadow-2xl"
     >
       <div className="flex flex-col max-h-[85vh]">
         {/* Modal Header */}
@@ -136,11 +99,12 @@ export default function StickerModal({ isOpen, onClose, progress, onSelectCharac
               <Trophy className="h-6 w-6 text-amber-600" />
             </div>
             <div>
-              <h1 id="sticker-modal-title" className="text-xl font-bold text-stone-800">
-                Panda Sticker Book
-              </h1>
+              <h2 id="sticker-modal-title" className="text-xl font-bold text-stone-800">
+                生字收集册
+              </h2>
               <p className="text-xs sm:text-sm font-medium text-stone-500">
-                {unlockedCount} of {CHARACTERS.length} stickers unlocked · {totalStars}/{maxStars} stars
+                已解锁 {unlockedCount} / {totalCharacters} 字 · {totalStars} / {maxStars} 星
+                {totalPractices > 0 ? ` · 练习 ${totalPractices} 次` : ''}
               </p>
             </div>
           </div>
@@ -149,85 +113,125 @@ export default function StickerModal({ isOpen, onClose, progress, onSelectCharac
             type="button"
             autoFocus
             onClick={onClose}
-            aria-label="Close sticker book"
+            aria-label="关闭生字收集册"
             className="flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100 active:scale-95 transition cursor-pointer"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Sticker Collection Grid */}
-        <div className="overflow-y-auto p-5 space-y-5">
-          {PACKS.map((pack) => {
-            const items = CHARACTERS.filter((c) => c.pack === pack.id);
+        {/* Book Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-amber-200 bg-amber-50/90 px-4 py-2.5">
+          {books.map((book) => {
+            const isSelected = book.id === selectedBookId;
             return (
-              <div key={pack.id}>
-                <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-stone-600 mb-2.5">
-                  <span aria-hidden="true">{pack.emoji}</span>
-                  <span>{pack.name}</span>
-                </h2>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                  {items.map((item) => {
-                    const entry = progress[item.char];
-                    const unlocked = Boolean(entry?.unlocked);
-                    const stars = entry?.stars || 0;
-
-                    return (
-                      <button
-                        key={item.char}
-                        type="button"
-                        onClick={() => {
-                          onSelectCharacter(item.char, item.pack);
-                          onClose();
-                        }}
-                        aria-label={`${item.char} (${item.meaning}), ${
-                          unlocked ? `${stars} of 3 stars` : 'locked'
-                        }`}
-                        className={`relative flex flex-col items-center rounded-2xl border-2 p-3 text-center transition cursor-pointer active:scale-95 ${
-                          unlocked
-                            ? 'bg-white border-emerald-300 shadow-sm hover:border-emerald-400'
-                            : 'bg-stone-100/80 border-dashed border-stone-300 text-stone-400 hover:border-stone-400'
-                        }`}
-                      >
-                        {unlocked && (
-                          <Sparkles
-                            className="absolute top-2 right-2 h-3.5 w-3.5 text-amber-400"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <div className="text-3xl mb-1" aria-hidden="true">
-                          {unlocked ? (
-                            item.emoji
-                          ) : (
-                            <Lock className="h-6 w-6 text-stone-300 my-1" aria-hidden="true" />
-                          )}
-                        </div>
-                        <div className="font-hanzi text-xl font-bold text-stone-800 leading-none">
-                          {item.char}
-                        </div>
-                        <div className="text-xs font-medium text-stone-500 mt-1">
-                          {item.meaning}
-                        </div>
-                        <div className="flex items-center gap-0.5 mt-1.5" aria-hidden="true">
-                          {[1, 2, 3].map((slot) => (
-                            <Star
-                              key={slot}
-                              className={`h-3.5 w-3.5 ${
-                                slot <= stars
-                                  ? 'fill-amber-400 text-amber-500'
-                                  : 'fill-stone-200 text-stone-300'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <button
+                key={book.id}
+                type="button"
+                onClick={() => setSelectedBookId(book.id)}
+                className={`flex-shrink-0 rounded-xl border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                  isSelected
+                    ? 'bg-emerald-500 text-white border-emerald-600 shadow-2xs'
+                    : 'bg-white text-stone-700 border-stone-200 hover:border-emerald-300'
+                }`}
+              >
+                {book.short} ({book.unlockedCount}/{book.totalChars})
+              </button>
             );
           })}
+        </div>
+
+        {/* Sticker Collection Grid */}
+        <div className="overflow-y-auto p-5 space-y-5">
+          {isLoadingBook ? (
+            <p className="text-center text-sm font-semibold text-stone-500 py-8">
+              正在加载生字表...
+            </p>
+          ) : !bookData || !bookData.lessons?.length ? (
+            <p className="text-center text-sm font-semibold text-stone-500 py-8">
+              暂无生字数据
+            </p>
+          ) : (
+            bookData.lessons.map((lesson) => {
+              const items = bookData.characters.filter((c) => c.lessonId === lesson.id);
+              if (items.length === 0) return null;
+
+              return (
+                <div key={lesson.id}>
+                  <h3 className="flex items-center gap-2 text-xs sm:text-sm font-bold text-stone-600 mb-2">
+                    <span className="rounded-lg bg-amber-200/70 px-2 py-0.5 text-amber-900">
+                      {lesson.kind} {lesson.lessonNo}
+                    </span>
+                    <span>{lesson.title}</span>
+                  </h3>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2">
+                    {items.map((item) => {
+                      const entry = progress[item.char];
+                      const stars = entry?.stars || 0;
+                      const unlocked = Boolean(entry?.unlocked) || stars > 0;
+                      const attempts = entry?.attempts || 0;
+
+                      return (
+                        <button
+                          key={`${lesson.id}-${item.char}`}
+                          type="button"
+                          onClick={() => {
+                            onSelectCharacterFromBook(selectedBookId, lesson.id, item.char);
+                            onClose();
+                          }}
+                          title={
+                            unlocked && attempts > 0
+                              ? `${item.char} (${item.pinyin}) — 已练习 ${attempts} 次`
+                              : `${item.char} (${item.pinyin})`
+                          }
+                          aria-label={`${item.char} (${item.pinyin}), ${
+                            unlocked ? `${stars} / 3 星` : '未解锁'
+                          }`}
+                          className={`relative flex flex-col items-center rounded-2xl border-2 p-2.5 text-center transition cursor-pointer active:scale-95 ${
+                            unlocked
+                              ? 'bg-white border-emerald-300 shadow-xs hover:border-emerald-400'
+                              : 'bg-stone-100/80 border-dashed border-stone-300 text-stone-400 hover:border-stone-400'
+                          }`}
+                        >
+                          {unlocked ? (
+                            <Sparkles
+                              className="absolute top-1.5 right-1.5 h-3 w-3 text-amber-400"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Lock
+                              className="absolute top-1.5 right-1.5 h-3 w-3 text-stone-300"
+                              aria-hidden="true"
+                            />
+                          )}
+
+                          <div className="font-hanzi text-2xl font-bold text-stone-800 leading-none mt-1">
+                            {item.char}
+                          </div>
+                          <div className="text-[11px] font-semibold text-emerald-700 mt-1 leading-none">
+                            {item.pinyin}
+                          </div>
+                          <div className="flex items-center gap-0.5 mt-1.5" aria-hidden="true">
+                            {[1, 2, 3].map((slot) => (
+                              <Star
+                                key={slot}
+                                className={`h-3 w-3 ${
+                                  slot <= stars
+                                    ? 'fill-amber-400 text-amber-500'
+                                    : 'fill-stone-200 text-stone-300'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
     </dialog>

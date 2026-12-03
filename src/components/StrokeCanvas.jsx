@@ -10,12 +10,20 @@ import {
 
 const TRACE_PAUSE_HINT_MS = 4500;
 
+function prefersReducedMotion() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 const StrokeCanvas = forwardRef(function StrokeCanvas(
   {
     character,
     mode,
     onWatchComplete,
     onQuizComplete,
+    onCompletionChange,
     onSwitchToMemory,
     onNextCharacter,
   },
@@ -25,7 +33,26 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
   const targetRef = useRef(null);
   const writerRef = useRef(null);
   const currentStrokeRef = useRef(0);
+  const totalStrokesRef = useRef(0);
   const hintTimerRef = useRef(null);
+  const isCompletedRef = useRef(false);
+
+  // Keep latest callbacks in refs so effect never holds stale closures
+  const onWatchCompleteRef = useRef(onWatchComplete);
+  const onQuizCompleteRef = useRef(onQuizComplete);
+  const onCompletionChangeRef = useRef(onCompletionChange);
+
+  useEffect(() => {
+    onWatchCompleteRef.current = onWatchComplete;
+  }, [onWatchComplete]);
+
+  useEffect(() => {
+    onQuizCompleteRef.current = onQuizComplete;
+  }, [onQuizComplete]);
+
+  useEffect(() => {
+    onCompletionChangeRef.current = onCompletionChange;
+  }, [onCompletionChange]);
 
   const [canvasSize, setCanvasSize] = useState(320);
   const [replayNonce, setReplayNonce] = useState(0);
@@ -67,10 +94,14 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
 
   const schedulePauseHint = (activeMode) => {
     clearHintTimer();
-    if (activeMode !== 'trace') return;
+    if (activeMode !== 'trace' || isCompletedRef.current) return;
 
     hintTimerRef.current = setTimeout(() => {
-      if (writerRef.current) {
+      if (
+        writerRef.current &&
+        !isCompletedRef.current &&
+        currentStrokeRef.current < totalStrokesRef.current
+      ) {
         try {
           writerRef.current.highlightStroke(currentStrokeRef.current);
           setFeedback('Follow the glowing green stroke!');
@@ -81,20 +112,31 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
     }, TRACE_PAUSE_HINT_MS);
   };
 
-  useImperativeHandle(ref, () => ({
-    replay() {
-      setReplayNonce((n) => n + 1);
-    },
-    showHint() {
-      if (mode === 'watch' || !writerRef.current) return;
-      try {
-        writerRef.current.highlightStroke(currentStrokeRef.current);
-        setFeedback('Follow the glowing green stroke!');
-      } catch {
-        // Ignore if not in active quiz
-      }
-    },
-  }));
+  useImperativeHandle(
+    ref,
+    () => ({
+      replay() {
+        setReplayNonce((n) => n + 1);
+      },
+      showHint() {
+        if (
+          mode === 'watch' ||
+          isCompletedRef.current ||
+          !writerRef.current ||
+          currentStrokeRef.current >= totalStrokesRef.current
+        ) {
+          return;
+        }
+        try {
+          writerRef.current.highlightStroke(currentStrokeRef.current);
+          setFeedback('Follow the glowing green stroke!');
+        } catch {
+          // Ignore if not in active quiz
+        }
+      },
+    }),
+    [mode]
+  );
 
   useEffect(() => {
     const targetEl = targetRef.current;
@@ -107,6 +149,9 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
     targetEl.innerHTML = '';
     writerRef.current = null;
     currentStrokeRef.current = 0;
+    totalStrokesRef.current = 0;
+    isCompletedRef.current = false;
+    onCompletionChangeRef.current?.(false);
 
     setIsLoading(true);
     setLoadError(false);
@@ -129,6 +174,15 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
       width: canvasSize,
       height: canvasSize,
       padding: 16,
+      charDataLoader: (char, onLoad, onError) => {
+        fetch(`/strokes/${encodeURIComponent(char)}.json`)
+          .then((res) => {
+            if (!res.ok) throw new Error(`Failed to load stroke data for ${char}`);
+            return res.json();
+          })
+          .then(onLoad)
+          .catch(onError);
+      },
       strokeAnimationSpeed: 0.85,
       delayBetweenStrokes: 350,
       drawingWidth: 28,
@@ -144,6 +198,7 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
       onLoadCharDataSuccess: async (charData) => {
         if (isCancelled) return;
         const total = charData?.strokes?.length || 0;
+        totalStrokesRef.current = total;
         setIsLoading(false);
         setStrokeProgress({ current: 0, total });
 
@@ -163,7 +218,7 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
             setFeedback('Great watching! Now it is your turn to trace!');
             await sleep(650);
             if (!isCancelled) {
-              onWatchComplete?.();
+              onWatchCompleteRef.current?.();
             }
           } catch {
             // Animation interrupted by cleanup
@@ -204,29 +259,37 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
           onComplete: (summaryData) => {
             if (isCancelled) return;
             clearHintTimer();
+            isCompletedRef.current = true;
+            onCompletionChangeRef.current?.(true);
+
             const starsAwarded = mode === 'memory' ? 3 : 2;
+            const totalMistakes = summaryData?.totalMistakes ?? 0;
             playCompleteFanfare();
 
-            confetti({
-              particleCount: 75,
-              spread: 75,
-              origin: { y: 0.65 },
-              colors: ['#10b981', '#fbbf24', '#38bdf8', '#fb7185'],
-            });
+            if (!prefersReducedMotion()) {
+              confetti({
+                particleCount: 75,
+                spread: 75,
+                origin: { y: 0.65 },
+                colors: ['#10b981', '#fbbf24', '#38bdf8', '#fb7185'],
+                disableForReducedMotion: true,
+              });
+            }
 
             setCompletionInfo({
               starsAwarded,
-              totalMistakes: summaryData?.totalMistakes ?? 0,
+              totalMistakes,
             });
             setFeedback(
               mode === 'memory'
                 ? 'Memory Master! You earned 3 gold stars!'
                 : 'Great tracing! You earned 2 stars!'
             );
-            onQuizComplete?.({
+            onQuizCompleteRef.current?.({
               char: character.char,
               mode,
               starsAwarded,
+              totalMistakes,
             });
           },
         });
@@ -261,7 +324,7 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
   }, [character.char, mode, replayNonce, canvasSize]);
 
   const handleCanvasPointerDown = () => {
-    if (mode === 'trace' && !completionInfo) {
+    if (mode === 'trace' && !isCompletedRef.current) {
       schedulePauseHint(mode);
     }
   };
@@ -373,7 +436,9 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
         {/* Load Error Overlay */}
         {loadError && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/95 p-6 text-center">
-            <span className="text-3xl mb-2">🐼</span>
+            <span className="text-3xl mb-2" aria-hidden="true">
+              🐼
+            </span>
             <p className="text-sm font-semibold text-stone-700">
               Could not load stroke animation for {character.char}.
             </p>
@@ -391,7 +456,11 @@ const StrokeCanvas = forwardRef(function StrokeCanvas(
       {/* Live Feedback / Celebration Banner */}
       <div className="w-full max-w-[340px] mt-3">
         {completionInfo ? (
-          <div className="rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 to-emerald-50 p-3 shadow-sm animate-pop-in">
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 to-emerald-50 p-3 shadow-sm animate-pop-in"
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-amber-500 flex-shrink-0" aria-hidden="true" />

@@ -1,13 +1,16 @@
-import { BookOpen, Sparkles, Star, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, CloudOff, Sparkles, Star, Volume2, VolumeX } from 'lucide-react';
 
 export default function Header({
+  activeProfile,
   unlockedCount,
   totalCharacters,
   totalStars,
   maxStars,
   isMuted,
+  isOnline,
   onToggleMute,
   onOpenStickers,
+  onOpenProfiles,
 }) {
   return (
     <header className="w-full max-w-4xl mx-auto px-4 pt-4 pb-2">
@@ -30,11 +33,37 @@ export default function Header({
           </div>
         </div>
 
-        {/* Right Controls: Stars, Sound Toggle, Sticker Book */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          {/* Star Counter Pill */}
+        {/* Right Controls: Profile, Stars, Sound Toggle, Sticker Book */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+          {/* Active Learner Profile Button */}
+          {activeProfile && (
+            <button
+              type="button"
+              onClick={onOpenProfiles}
+              aria-label={`Switch learner profile (${activeProfile.name})`}
+              title={
+                isOnline
+                  ? `Learner: ${activeProfile.name} (saved to database)`
+                  : `Learner: ${activeProfile.name} (offline — saved locally)`
+              }
+              className="flex items-center gap-1.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50/90 px-2.5 sm:px-3 py-1.5 text-sm font-bold text-emerald-900 hover:bg-emerald-100 active:scale-95 transition cursor-pointer"
+            >
+              <span className="text-base leading-none" aria-hidden="true">
+                {activeProfile.avatar}
+              </span>
+              <span className="max-w-[90px] sm:max-w-[120px] truncate">{activeProfile.name}</span>
+              {!isOnline && (
+                <CloudOff
+                  className="h-3.5 w-3.5 text-amber-600 flex-shrink-0"
+                  aria-label="Offline mode"
+                />
+              )}
+            </button>
+          )}
+
+          {/* Star Counter Pill (visible on all screen sizes) */}
           <div
-            className="hidden sm:flex items-center gap-1.5 rounded-2xl bg-amber-100 border-2 border-amber-300 px-3 py-1.5 text-amber-900 font-semibold text-sm"
+            className="flex items-center gap-1.5 rounded-2xl bg-amber-100 border-2 border-amber-300 px-2.5 sm:px-3 py-1.5 text-amber-900 font-semibold text-xs sm:text-sm"
             title={`Earned ${totalStars} out of ${maxStars} stars`}
           >
             <Star className="h-4 w-4 fill-amber-400 text-amber-500" aria-hidden="true" />
@@ -63,7 +92,7 @@ export default function Header({
           <button
             type="button"
             onClick={onOpenStickers}
-            className="flex items-center gap-2 rounded-2xl border-2 border-amber-400 bg-gradient-to-b from-amber-300 to-amber-400 px-3.5 py-2 text-sm sm:text-base font-bold text-amber-950 shadow-sm hover:brightness-105 active:scale-95 transition cursor-pointer"
+            className="flex items-center gap-2 rounded-2xl border-2 border-amber-400 bg-gradient-to-b from-amber-300 to-amber-400 px-3 sm:px-3.5 py-2 text-sm sm:text-base font-bold text-amber-950 shadow-sm hover:brightness-105 active:scale-95 transition cursor-pointer"
           >
             <BookOpen className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
             <span>Stickers</span>

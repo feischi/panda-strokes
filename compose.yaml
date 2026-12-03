@@ -6,5 +6,12 @@ services:
     image: panda-strokes:latest
     container_name: panda-strokes
     ports:
-      - "${PORT:-8080}:80"
+      - "${PORT:-3000}:3000"
+    environment:
+      - DATABASE_PATH=/app/data/panda-strokes.db
+    volumes:
+      - panda-strokes-data:/app/data
     restart: unless-stopped
+
+volumes:
+  panda-strokes-data:

@@ -6,3 +6,7 @@ dist
 npm-debug.log*
 .env
 .env.*
+data
+*.db
+*.db-shm
+*.db-wal
