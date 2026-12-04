@@ -94,3 +94,48 @@ export async function searchCurriculum(query, { scope = 'all', limit = 30 } = {}
   const params = new URLSearchParams({ q: query, scope, limit: String(limit) });
   return request(`/curriculum/search?${params.toString()}`);
 }
+
+export async function fetchCustomUnits() {
+  const data = await request('/custom-units');
+  return data.units || [];
+}
+
+export async function createCustomUnit({ title, description = '', characters = [] }) {
+  const data = await request('/custom-units', {
+    method: 'POST',
+    body: JSON.stringify({ title, description, characters }),
+  });
+  return data.unit;
+}
+
+export async function updateCustomUnit(unitId, patch) {
+  const data = await request(`/custom-units/${encodeURIComponent(unitId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return data.unit;
+}
+
+export async function addCharacterToCustomUnit(unitId, char) {
+  const data = await request(`/custom-units/${encodeURIComponent(unitId)}/characters`, {
+    method: 'POST',
+    body: JSON.stringify({ char }),
+  });
+  return data.unit;
+}
+
+export async function removeCharacterFromCustomUnit(unitId, char) {
+  const data = await request(
+    `/custom-units/${encodeURIComponent(unitId)}/characters/${encodeURIComponent(char)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  return data.unit;
+}
+
+export async function deleteCustomUnit(unitId) {
+  return request(`/custom-units/${encodeURIComponent(unitId)}`, {
+    method: 'DELETE',
+  });
+}

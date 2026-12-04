@@ -190,6 +190,7 @@ export default function PackSelector({
       >
         {books.map((book) => {
           const isActive = book.id === activeBookId;
+          const isCustom = Boolean(book.isCustom || book.id === 'custom');
           return (
             <button
               key={book.id}
@@ -198,10 +199,20 @@ export default function PackSelector({
               onClick={() => onSelectBook(book.id)}
               className={`flex-shrink-0 flex items-center gap-1.5 rounded-2xl border-2 px-3 py-1.5 text-xs sm:text-sm font-bold transition cursor-pointer active:scale-95 ${
                 isActive
-                  ? 'bg-emerald-500 text-white border-emerald-600 shadow-sm shadow-emerald-200'
+                  ? isCustom
+                    ? 'bg-amber-500 text-white border-amber-600 shadow-sm shadow-amber-200'
+                    : 'bg-emerald-500 text-white border-emerald-600 shadow-sm shadow-emerald-200'
+                  : isCustom
+                  ? 'bg-amber-50/90 text-amber-900 border-amber-300 hover:border-amber-400 hover:bg-amber-50'
                   : 'bg-white/90 text-stone-700 border-stone-200 hover:border-emerald-300 hover:bg-white'
               }`}
             >
+              {isCustom && (
+                <Star
+                  className={`h-3.5 w-3.5 ${isActive ? 'fill-white text-white' : 'fill-amber-400 text-amber-500'}`}
+                  aria-hidden="true"
+                />
+              )}
               <span>{book.short}</span>
               {isActive && <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />}
               <span

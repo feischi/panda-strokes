@@ -10,6 +10,7 @@ const DEFAULT_SEED_PATH = path.resolve(__dirname, 'seed/curriculum.json');
 
 export const DEFAULT_PROFILE_ID = 'default';
 export const DEFAULT_BOOK_ID = '1a';
+export const CUSTOM_BOOK_ID = 'custom';
 export const DEFAULT_CHAR = '一';
 export const DEFAULT_AVATARS = ['🐼', '🐯', '🐰', '🦊', '🐻', '🐸', '🦁', '🐨', '🐙', '🦄'];
 
@@ -158,16 +159,46 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 3,
+    name: 'custom_units_tables',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS custom_units (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS custom_unit_characters (
+          unit_id TEXT NOT NULL REFERENCES custom_units(id) ON DELETE CASCADE,
+          char TEXT NOT NULL REFERENCES curriculum_characters(char) ON DELETE CASCADE,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (unit_id, char)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_custom_unit_chars_order
+          ON custom_unit_characters (unit_id, sort_order);
+      `);
+    },
+  },
 ];
 
 function formatProfile(row) {
   if (!row) return null;
+  const activePackId =
+    row.active_pack_id === CUSTOM_BOOK_ID || VALID_BOOK_IDS.has(row.active_pack_id)
+      ? row.active_pack_id
+      : DEFAULT_BOOK_ID;
   return {
     id: row.id,
     name: row.name,
     avatar: row.avatar,
     isMuted: Boolean(row.is_muted),
-    activePackId: VALID_BOOK_IDS.has(row.active_pack_id) ? row.active_pack_id : DEFAULT_BOOK_ID,
+    activePackId,
     activeChar: VALID_CHARS.has(row.active_char) ? row.active_char : DEFAULT_CHAR,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -186,7 +217,7 @@ export function isValidCharacter(char) {
 }
 
 export function isValidPackId(packId) {
-  return typeof packId === 'string' && VALID_BOOK_IDS.has(packId);
+  return typeof packId === 'string' && (packId === CUSTOM_BOOK_ID || VALID_BOOK_IDS.has(packId));
 }
 
 export function isValidMode(mode) {
@@ -577,6 +608,126 @@ export function createDatabase(dbPath = './data/panda-strokes.db') {
         cc.stroke_count ASC
       LIMIT @limit
     `),
+    getCurriculumCharByChar: sqlite.prepare(`
+      SELECT
+        cc.char,
+        cc.pinyin,
+        cc.readings_json AS readingsJson,
+        cc.words_json AS wordsJson,
+        cc.sentence,
+        cc.stroke_count AS strokeCount,
+        cc.first_book_id AS firstBookId,
+        cc.first_lesson_id AS firstLessonId,
+        cc.write_book_id AS writeBookId,
+        cc.write_lesson_id AS writeLessonId,
+        cc.is_xiezi AS isXiezi,
+        cc.is_shizi AS isShizi
+      FROM curriculum_characters cc
+      WHERE cc.char = ?
+    `),
+
+    // Custom unit queries
+    listCustomUnits: sqlite.prepare(`
+      SELECT id, title, description, sort_order AS sortOrder, created_at AS createdAt, updated_at AS updatedAt
+      FROM custom_units
+      ORDER BY sort_order ASC, created_at ASC, id ASC
+    `),
+    getCustomUnit: sqlite.prepare(`
+      SELECT id, title, description, sort_order AS sortOrder, created_at AS createdAt, updated_at AS updatedAt
+      FROM custom_units
+      WHERE id = ?
+    `),
+    getNextCustomUnitSortOrder: sqlite.prepare(`
+      SELECT COALESCE(MAX(sort_order), -1) + 1 AS nextOrder FROM custom_units
+    `),
+    insertCustomUnit: sqlite.prepare(`
+      INSERT INTO custom_units (id, title, description, sort_order)
+      VALUES (@id, @title, @description, @sortOrder)
+    `),
+    updateCustomUnit: sqlite.prepare(`
+      UPDATE custom_units
+      SET
+        title = @title,
+        description = @description,
+        updated_at = datetime('now')
+      WHERE id = @id
+    `),
+    touchCustomUnit: sqlite.prepare(`
+      UPDATE custom_units SET updated_at = datetime('now') WHERE id = ?
+    `),
+    deleteCustomUnit: sqlite.prepare(`
+      DELETE FROM custom_units WHERE id = ?
+    `),
+    getCustomUnitChars: sqlite.prepare(`
+      SELECT
+        cuc.unit_id AS lessonId,
+        'custom' AS listType,
+        cuc.sort_order AS sortOrder,
+        cc.char,
+        cc.pinyin,
+        cc.readings_json AS readingsJson,
+        cc.words_json AS wordsJson,
+        cc.sentence,
+        cc.stroke_count AS strokeCount,
+        cc.first_book_id AS firstBookId,
+        cc.first_lesson_id AS firstLessonId,
+        cc.write_book_id AS writeBookId,
+        cc.write_lesson_id AS writeLessonId,
+        cc.is_xiezi AS isXiezi,
+        cc.is_shizi AS isShizi
+      FROM custom_unit_characters cuc
+      JOIN curriculum_characters cc ON cc.char = cuc.char
+      WHERE cuc.unit_id = ?
+      ORDER BY cuc.sort_order ASC
+    `),
+    getAllCustomUnitsChars: sqlite.prepare(`
+      SELECT
+        cuc.unit_id AS lessonId,
+        'custom' AS listType,
+        cuc.sort_order AS sortOrder,
+        cc.char,
+        cc.pinyin,
+        cc.readings_json AS readingsJson,
+        cc.words_json AS wordsJson,
+        cc.sentence,
+        cc.stroke_count AS strokeCount,
+        cc.first_book_id AS firstBookId,
+        cc.first_lesson_id AS firstLessonId,
+        cc.write_book_id AS writeBookId,
+        cc.write_lesson_id AS writeLessonId,
+        cc.is_xiezi AS isXiezi,
+        cc.is_shizi AS isShizi
+      FROM custom_unit_characters cuc
+      JOIN custom_units cu ON cu.id = cuc.unit_id
+      JOIN curriculum_characters cc ON cc.char = cuc.char
+      ORDER BY cu.sort_order ASC, cu.created_at ASC, cu.id ASC, cuc.sort_order ASC
+    `),
+    getCustomBookStats: sqlite.prepare(`
+      SELECT
+        COUNT(DISTINCT cuc.char) AS total_chars,
+        COUNT(DISTINCT CASE WHEN cp.unlocked = 1 THEN cuc.char END) AS unlocked_count,
+        COALESCE(SUM(CASE WHEN cp.stars IS NOT NULL THEN cp.stars ELSE 0 END), 0) AS total_stars
+      FROM (
+        SELECT DISTINCT char FROM custom_unit_characters
+      ) cuc
+      LEFT JOIN character_progress cp
+        ON cp.char = cuc.char AND cp.profile_id = ?
+    `),
+    deleteCustomUnitChars: sqlite.prepare(`
+      DELETE FROM custom_unit_characters WHERE unit_id = ?
+    `),
+    insertCustomUnitChar: sqlite.prepare(`
+      INSERT OR IGNORE INTO custom_unit_characters (unit_id, char, sort_order)
+      VALUES (?, ?, ?)
+    `),
+    getNextCustomUnitCharSortOrder: sqlite.prepare(`
+      SELECT COALESCE(MAX(sort_order), -1) + 1 AS nextOrder
+      FROM custom_unit_characters
+      WHERE unit_id = ?
+    `),
+    deleteSingleCustomUnitChar: sqlite.prepare(`
+      DELETE FROM custom_unit_characters WHERE unit_id = ? AND char = ?
+    `),
   };
 
   const recordAttemptTx = sqlite.transaction(
@@ -619,6 +770,43 @@ export function createDatabase(dbPath = './data/panda-strokes.db') {
     stmts.deleteSessionsForProfile.run(profileId);
   });
 
+  const createCustomUnitTx = sqlite.transaction(({ id, title, description, characters }) => {
+    const sortOrder = Number(stmts.getNextCustomUnitSortOrder.get().nextOrder) || 0;
+    stmts.insertCustomUnit.run({ id, title, description, sortOrder });
+    const seen = new Set();
+    let idx = 0;
+    for (const ch of characters) {
+      if (!VALID_CHARS.has(ch) || seen.has(ch)) continue;
+      seen.add(ch);
+      stmts.insertCustomUnitChar.run(id, ch, idx++);
+    }
+  });
+
+  const updateCustomUnitTx = sqlite.transaction(({ id, title, description, characters }) => {
+    stmts.updateCustomUnit.run({ id, title, description });
+    if (characters !== undefined) {
+      stmts.deleteCustomUnitChars.run(id);
+      const seen = new Set();
+      let idx = 0;
+      for (const ch of characters) {
+        if (!VALID_CHARS.has(ch) || seen.has(ch)) continue;
+        seen.add(ch);
+        stmts.insertCustomUnitChar.run(id, ch, idx++);
+      }
+    }
+  });
+
+  const addCharToCustomUnitTx = sqlite.transaction((unitId, char) => {
+    const nextOrder = Number(stmts.getNextCustomUnitCharSortOrder.get(unitId).nextOrder) || 0;
+    stmts.insertCustomUnitChar.run(unitId, char, nextOrder);
+    stmts.touchCustomUnit.run(unitId);
+  });
+
+  const removeCharFromCustomUnitTx = sqlite.transaction((unitId, char) => {
+    stmts.deleteSingleCustomUnitChar.run(unitId, char);
+    stmts.touchCustomUnit.run(unitId);
+  });
+
   function formatProgressRow(row) {
     return {
       unlocked: Boolean(row.unlocked),
@@ -645,6 +833,20 @@ export function createDatabase(dbPath = './data/panda-strokes.db') {
       isXiezi: Boolean(row.isXiezi),
       isShizi: Boolean(row.isShizi),
       ...(row.lessonId ? { lessonId: row.lessonId, listType: row.listType } : {}),
+      ...(row.sortOrder !== undefined ? { sortOrder: Number(row.sortOrder) } : {}),
+    };
+  }
+
+  function formatCustomUnit(unitRow, charRows) {
+    if (!unitRow) return null;
+    return {
+      id: unitRow.id,
+      title: unitRow.title,
+      description: unitRow.description || '',
+      sortOrder: Number(unitRow.sortOrder) || 0,
+      createdAt: unitRow.createdAt,
+      updatedAt: unitRow.updatedAt,
+      characters: (charRows || []).map(formatCurriculumChar),
     };
   }
 
@@ -664,7 +866,7 @@ export function createDatabase(dbPath = './data/panda-strokes.db') {
           ? stmts.listBooksWithStatsAll.all(profileId)
           : stmts.listBooksWithStatsXiezi.all(profileId);
 
-      return rows.map((r) => ({
+      const books = rows.map((r) => ({
         id: r.id,
         name: r.name,
         short: r.short,
@@ -675,9 +877,80 @@ export function createDatabase(dbPath = './data/panda-strokes.db') {
         totalStars: Number(r.total_stars) || 0,
         maxStars: (Number(r.total_chars) || 0) * 3,
       }));
+
+      const customStats = stmts.getCustomBookStats.get(profileId);
+      const customTotalChars = Number(customStats?.total_chars) || 0;
+      if (customTotalChars > 0) {
+        books.unshift({
+          id: CUSTOM_BOOK_ID,
+          name: '自定义单元',
+          short: '自定义',
+          grade: 0,
+          term: 0,
+          isCustom: true,
+          totalChars: customTotalChars,
+          unlockedCount: Number(customStats?.unlocked_count) || 0,
+          totalStars: Number(customStats?.total_stars) || 0,
+          maxStars: customTotalChars * 3,
+        });
+      }
+
+      return books;
     },
 
     getCurriculumBook(bookId, { scope = 'xiezi' } = {}) {
+      if (bookId === CUSTOM_BOOK_ID) {
+        const customUnits = stmts.listCustomUnits.all();
+        const allChars = stmts.getAllCustomUnitsChars.all();
+        const charsByUnit = new Map();
+        for (const row of allChars) {
+          if (!charsByUnit.has(row.lessonId)) {
+            charsByUnit.set(row.lessonId, []);
+          }
+          charsByUnit.get(row.lessonId).push(formatCurriculumChar(row));
+        }
+
+        const populatedUnits = customUnits.filter((u) => (charsByUnit.get(u.id)?.length || 0) > 0);
+        if (populatedUnits.length === 0) return null;
+
+        const book = {
+          id: CUSTOM_BOOK_ID,
+          name: '自定义单元',
+          short: '自定义',
+          grade: 0,
+          term: 0,
+          isCustom: true,
+        };
+        const units = [
+          {
+            id: 'custom-u1',
+            bookId: CUSTOM_BOOK_ID,
+            unitNo: 1,
+            title: '自定义单元',
+            theme: '家长自选生字',
+            sortOrder: 0,
+          },
+        ];
+        const lessons = populatedUnits.map((u, idx) => ({
+          id: u.id,
+          bookId: CUSTOM_BOOK_ID,
+          unitId: 'custom-u1',
+          kind: '自定义',
+          lessonNo: idx + 1,
+          title: u.title,
+          description: u.description || '',
+          sortOrder: idx,
+        }));
+        const characters = populatedUnits.flatMap((u) => charsByUnit.get(u.id) || []);
+
+        return {
+          book,
+          units,
+          lessons,
+          characters,
+        };
+      }
+
       const book = stmts.getBook.get(bookId);
       if (!book) return null;
 
@@ -727,7 +1000,90 @@ export function createDatabase(dbPath = './data/panda-strokes.db') {
           ? stmts.searchCharsXiezi.all(params)
           : stmts.searchCharsAll.all(params);
 
-      return rows.map(formatCurriculumChar);
+      const results = [];
+      const seen = new Set();
+
+      // If user typed/pasted multiple Chinese characters (e.g. "天地人" or a poem line),
+      // include each matching curriculum character in the order it appears.
+      const hanziChars = [...trimmed].filter((ch) => /[\u4e00-\u9fff]/.test(ch));
+      if (hanziChars.length > 1) {
+        for (const ch of hanziChars) {
+          if (seen.has(ch) || results.length >= limit) continue;
+          const row = stmts.getCurriculumCharByChar.get(ch);
+          if (!row) continue;
+          if (scope === 'xiezi' && !row.isXiezi) continue;
+          seen.add(ch);
+          results.push(formatCurriculumChar(row));
+        }
+      }
+
+      for (const row of rows) {
+        if (seen.has(row.char) || results.length >= limit) continue;
+        seen.add(row.char);
+        results.push(formatCurriculumChar(row));
+      }
+
+      return results;
+    },
+
+    listCustomUnits() {
+      const units = stmts.listCustomUnits.all();
+      const allChars = stmts.getAllCustomUnitsChars.all();
+      const charsByUnit = new Map();
+      for (const row of allChars) {
+        if (!charsByUnit.has(row.lessonId)) {
+          charsByUnit.set(row.lessonId, []);
+        }
+        charsByUnit.get(row.lessonId).push(row);
+      }
+      return units.map((u) => formatCustomUnit(u, charsByUnit.get(u.id) || []));
+    },
+
+    getCustomUnit(id) {
+      const unit = stmts.getCustomUnit.get(id);
+      if (!unit) return null;
+      const chars = stmts.getCustomUnitChars.all(id);
+      return formatCustomUnit(unit, chars);
+    },
+
+    createCustomUnit({ title, description = '', characters = [] }) {
+      const id = `cu-${crypto.randomUUID().slice(0, 8)}`;
+      createCustomUnitTx({ id, title, description, characters });
+      return this.getCustomUnit(id);
+    },
+
+    updateCustomUnit(id, patch) {
+      const existing = stmts.getCustomUnit.get(id);
+      if (!existing) return null;
+
+      updateCustomUnitTx({
+        id,
+        title: patch.title !== undefined ? patch.title : existing.title,
+        description: patch.description !== undefined ? patch.description : existing.description,
+        characters: patch.characters,
+      });
+      return this.getCustomUnit(id);
+    },
+
+    addCharacterToCustomUnit(unitId, char) {
+      const existing = stmts.getCustomUnit.get(unitId);
+      if (!existing) return null;
+      addCharToCustomUnitTx(unitId, char);
+      return this.getCustomUnit(unitId);
+    },
+
+    removeCharacterFromCustomUnit(unitId, char) {
+      const existing = stmts.getCustomUnit.get(unitId);
+      if (!existing) return null;
+      removeCharFromCustomUnitTx(unitId, char);
+      return this.getCustomUnit(unitId);
+    },
+
+    deleteCustomUnit(id) {
+      const existing = stmts.getCustomUnit.get(id);
+      if (!existing) return false;
+      const result = stmts.deleteCustomUnit.run(id);
+      return result.changes > 0;
     },
 
     listProfiles() {

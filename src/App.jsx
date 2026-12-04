@@ -72,16 +72,35 @@ function loadSavedScope() {
   }
 }
 
+function loadInitialUrlTarget() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const bookId = params.get('book');
+    const lessonId = params.get('lesson');
+    if (bookId) {
+      return { bookId, lessonId: lessonId || null };
+    }
+  } catch {
+    // Ignore URL parse errors
+  }
+  return null;
+}
+
 export default function App() {
+  const initialUrlTargetRef = useRef(loadInitialUrlTarget());
   const [profiles, setProfiles] = useState([DEFAULT_PROFILE]);
   const [activeProfileId, setActiveProfileId] = useState(loadSavedProfileId);
   const [isOnline, setIsOnline] = useState(true);
 
   const [scope, setScope] = useState(loadSavedScope); // 'xiezi' | 'all'
   const [books, setBooks] = useState([]);
-  const [activeBookId, setActiveBookId] = useState(DEFAULT_BOOK_ID);
+  const [activeBookId, setActiveBookId] = useState(
+    () => initialUrlTargetRef.current?.bookId || DEFAULT_BOOK_ID
+  );
   const [bookData, setBookData] = useState({ book: null, units: [], lessons: [], characters: [] });
-  const [activeLessonId, setActiveLessonId] = useState(null);
+  const [activeLessonId, setActiveLessonId] = useState(
+    () => initialUrlTargetRef.current?.lessonId || null
+  );
   const [activeChar, setActiveChar] = useState(DEFAULT_CHAR);
 
   const [mode, setMode] = useState('watch'); // 'watch' | 'trace' | 'memory'
@@ -99,7 +118,15 @@ export default function App() {
   const isHydratedRef = useRef(false);
   const activeProfileIdRef = useRef(activeProfileId);
   const activeCharRef = useRef(activeChar);
-  const pendingTargetRef = useRef(null);
+  const pendingTargetRef = useRef(
+    initialUrlTargetRef.current
+      ? {
+          bookId: initialUrlTargetRef.current.bookId,
+          lessonId: initialUrlTargetRef.current.lessonId,
+          position: initialUrlTargetRef.current.lessonId ? 'lesson' : 'first',
+        }
+      : null
+  );
 
   useEffect(() => {
     isOnlineRef.current = isOnline;
@@ -146,8 +173,12 @@ export default function App() {
     }
     if (snapshot.profile) {
       setIsMuted(Boolean(snapshot.profile.isMuted));
-      setActiveBookId(snapshot.profile.activePackId || DEFAULT_BOOK_ID);
-      setActiveChar(snapshot.profile.activeChar || DEFAULT_CHAR);
+      if (!initialUrlTargetRef.current) {
+        setActiveBookId(snapshot.profile.activePackId || DEFAULT_BOOK_ID);
+        setActiveChar(snapshot.profile.activeChar || DEFAULT_CHAR);
+      } else {
+        initialUrlTargetRef.current = null;
+      }
     }
     if (snapshot.stats) {
       setProfiles((prev) =>
@@ -269,6 +300,17 @@ export default function App() {
             return;
           }
 
+          if (target.position === 'lesson' && target.lessonId && lessons.length > 0) {
+            const targetLesson = lessons.find((l) => l.id === target.lessonId) || lessons[0];
+            const firstChar = chars.find((c) => c.lessonId === targetLesson.id) || chars[0];
+            setActiveLessonId(targetLesson.id);
+            if (firstChar) {
+              setActiveChar(firstChar.char);
+              persistProfilePatch({ activePackId: activeBookId, activeChar: firstChar.char });
+            }
+            return;
+          }
+
           if (target.position === 'first' && lessons.length > 0) {
             const firstLesson = lessons[0];
             const firstChar = chars.find((c) => c.lessonId === firstLesson.id) || chars[0];
@@ -308,8 +350,13 @@ export default function App() {
             setActiveChar(firstChar.char);
           }
         }
-      } catch {
-        // Ignore when offline
+      } catch (err) {
+        if (cancelled) return;
+        // If a saved book (e.g. 'custom') no longer exists, fall back cleanly to Grade 1A
+        if (err?.status === 404 && activeBookId !== DEFAULT_BOOK_ID) {
+          pendingTargetRef.current = { bookId: DEFAULT_BOOK_ID, position: 'first' };
+          setActiveBookId(DEFAULT_BOOK_ID);
+        }
       }
     }
 
@@ -758,7 +805,9 @@ export default function App() {
   }, []);
 
   const lessonLabel = activeLesson
-    ? `${activeLesson.kind}${activeLesson.lessonNo}《${activeLesson.title}》`
+    ? activeLesson.kind === '自定义'
+      ? `自定义 · ${activeLesson.title}`
+      : `${activeLesson.kind}${activeLesson.lessonNo}《${activeLesson.title}》`
     : '';
 
   return (

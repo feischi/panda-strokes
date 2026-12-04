@@ -156,6 +156,72 @@ describe('SQLite Database Layer', () => {
       db.close();
     }
   });
+
+  it('persists custom units and ordered characters across database restarts and integrates with curriculum', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panda-strokes-custom-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+
+    try {
+      const db1 = createDatabase(dbPath);
+      assert.equal(db1.listCustomUnits().length, 0);
+      assert.equal(db1.getCurriculumBook('custom'), null);
+
+      const unit = db1.createCustomUnit({
+        title: '第一周听写',
+        description: '周末前复习',
+        characters: ['山', '水', '山', '火'],
+      });
+      assert.equal(unit.title, '第一周听写');
+      assert.deepEqual(
+        unit.characters.map((c) => c.char),
+        ['山', '水', '火']
+      );
+
+      db1.addCharacterToCustomUnit(unit.id, '日');
+      db1.removeCharacterFromCustomUnit(unit.id, '水');
+      db1.close();
+
+      // Reopen from disk to prove custom unit persistence
+      const db2 = createDatabase(dbPath);
+      const units = db2.listCustomUnits();
+      assert.equal(units.length, 1);
+      assert.equal(units[0].title, '第一周听写');
+      assert.deepEqual(
+        units[0].characters.map((c) => c.char),
+        ['山', '火', '日']
+      );
+
+      // Appears as virtual 'custom' book at the front of curriculum books
+      const books = db2.getCurriculumBooks(DEFAULT_PROFILE_ID, { scope: 'xiezi' });
+      assert.equal(books.length, 13);
+      assert.equal(books[0].id, 'custom');
+      assert.equal(books[0].isCustom, true);
+      assert.equal(books[0].totalChars, 3);
+
+      const customBook = db2.getCurriculumBook('custom', { scope: 'xiezi' });
+      assert.equal(customBook.lessons.length, 1);
+      assert.equal(customBook.lessons[0].title, '第一周听写');
+      assert.deepEqual(
+        customBook.characters.map((c) => c.char),
+        ['山', '火', '日']
+      );
+
+      // Reorder characters and delete unit
+      const reordered = db2.updateCustomUnit(unit.id, { characters: ['日', '山'] });
+      assert.deepEqual(
+        reordered.characters.map((c) => c.char),
+        ['日', '山']
+      );
+
+      assert.equal(db2.deleteCustomUnit(unit.id), true);
+      assert.equal(db2.listCustomUnits().length, 0);
+      assert.equal(db2.getCurriculumBook('custom'), null);
+      assert.equal(db2.getCurriculumBooks(DEFAULT_PROFILE_ID).length, 12);
+      db2.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('HTTP API, Local Stroke Data & Static Server', () => {
@@ -254,6 +320,121 @@ describe('HTTP API, Local Stroke Data & Static Server', () => {
     assert.equal(searchByPinyin.status, 200);
     const pinyinResults = await searchByPinyin.json();
     assert.ok(pinyinResults.results.some((r) => r.char === '山'));
+
+    // Multi-character paste search returns each matching existing character in order
+    const multiCharSearch = await fetch(
+      `${baseUrl}/api/curriculum/search?q=${encodeURIComponent('天地人')}&scope=all&limit=10`
+    );
+    assert.equal(multiCharSearch.status, 200);
+    const multiResults = await multiCharSearch.json();
+    assert.deepEqual(
+      multiResults.results.slice(0, 3).map((r) => r.char),
+      ['天', '地', '人']
+    );
+  });
+
+  it('supports parent custom units CRUD via REST API and exposes them in curriculum books', async () => {
+    // Initially no custom book in curriculum
+    const beforeCustom = await fetch(`${baseUrl}/api/curriculum/books/custom`);
+    assert.equal(beforeCustom.status, 404);
+
+    // Reject empty title or invalid character
+    const badTitle = await fetch(`${baseUrl}/api/custom-units`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '   ' }),
+    });
+    assert.equal(badTitle.status, 400);
+
+    const badChar = await fetch(`${baseUrl}/api/custom-units`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Test', characters: ['NOT_VALID'] }),
+    });
+    assert.equal(badChar.status, 400);
+
+    // Create a custom unit
+    const createRes = await fetch(`${baseUrl}/api/custom-units`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '易错字练习',
+        description: '家长自选',
+        characters: ['山', '水'],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { unit } = await createRes.json();
+    assert.equal(unit.title, '易错字练习');
+    assert.deepEqual(
+      unit.characters.map((c) => c.char),
+      ['山', '水']
+    );
+
+    // Add a character (including a shizi-only char if chosen) via POST /:id/characters
+    const addCharRes = await fetch(`${baseUrl}/api/custom-units/${unit.id}/characters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ char: '木' }),
+    });
+    assert.equal(addCharRes.status, 201);
+    const addedData = await addCharRes.json();
+    assert.deepEqual(
+      addedData.unit.characters.map((c) => c.char),
+      ['山', '水', '木']
+    );
+
+    // Update title & reorder characters
+    const patchRes = await fetch(`${baseUrl}/api/custom-units/${unit.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '易错字复习', characters: ['木', '山', '水'] }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patchedData = await patchRes.json();
+    assert.equal(patchedData.unit.title, '易错字复习');
+    assert.deepEqual(
+      patchedData.unit.characters.map((c) => c.char),
+      ['木', '山', '水']
+    );
+
+    // Verify custom book appears in curriculum list & book endpoint
+    const booksRes = await fetch(`${baseUrl}/api/curriculum/books?scope=xiezi`);
+    assert.equal(booksRes.status, 200);
+    const booksData = await booksRes.json();
+    assert.equal(booksData.books[0].id, 'custom');
+    assert.equal(booksData.books[0].totalChars, 3);
+
+    const customBookRes = await fetch(`${baseUrl}/api/curriculum/books/custom?scope=xiezi`);
+    assert.equal(customBookRes.status, 200);
+    const customBook = await customBookRes.json();
+    assert.equal(customBook.lessons[0].title, '易错字复习');
+    assert.deepEqual(
+      customBook.characters.map((c) => c.char),
+      ['木', '山', '水']
+    );
+
+    // Remove a single character
+    const removeCharRes = await fetch(
+      `${baseUrl}/api/custom-units/${unit.id}/characters/${encodeURIComponent('水')}`,
+      { method: 'DELETE' }
+    );
+    assert.equal(removeCharRes.status, 200);
+    const afterRemove = await removeCharRes.json();
+    assert.deepEqual(
+      afterRemove.unit.characters.map((c) => c.char),
+      ['木', '山']
+    );
+
+    // Delete the custom unit
+    const deleteRes = await fetch(`${baseUrl}/api/custom-units/${unit.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.deepEqual(await deleteRes.json(), { deleted: true });
+
+    const afterDeleteCustom = await fetch(`${baseUrl}/api/curriculum/books/custom`);
+    assert.equal(afterDeleteCustom.status, 404);
   });
 
   it('supports full profile and progress lifecycle via REST API', async () => {
@@ -376,6 +557,11 @@ describe('HTTP API, Local Stroke Data & Static Server', () => {
     assert.equal(indexRes.status, 200);
     assert.match(await indexRes.text(), /<body>OK<\/body>/);
     assert.equal(indexRes.headers.get('cache-control'), 'no-cache');
+
+    const adminRes = await fetch(`${baseUrl}/admin`);
+    assert.equal(adminRes.status, 200);
+    assert.match(await adminRes.text(), /<body>OK<\/body>/);
+    assert.equal(adminRes.headers.get('cache-control'), 'no-cache');
 
     const assetRes = await fetch(`${baseUrl}/assets/app.js`);
     assert.equal(assetRes.status, 200);

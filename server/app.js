@@ -11,12 +11,44 @@ const DEFAULT_HANZI_DATA_DIR = path.resolve(__dirname, '../node_modules/hanzi-wr
 
 const MAX_NAME_LENGTH = 40;
 const MAX_AVATAR_LENGTH = 16;
+const MAX_UNIT_TITLE_LENGTH = 60;
+const MAX_UNIT_DESC_LENGTH = 200;
+const MAX_UNIT_CHARACTERS = 200;
 
 function sanitizeString(value, maxLen) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > maxLen) return null;
   return trimmed;
+}
+
+function sanitizeOptionalString(value, maxLen) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length > maxLen) return null;
+  return trimmed;
+}
+
+function validateCharacterList(characters) {
+  if (!Array.isArray(characters)) {
+    return { error: 'characters must be an array of valid curriculum characters' };
+  }
+  if (characters.length > MAX_UNIT_CHARACTERS) {
+    return { error: `A custom unit can contain at most ${MAX_UNIT_CHARACTERS} characters` };
+  }
+  const seen = new Set();
+  const valid = [];
+  for (const ch of characters) {
+    if (!isValidCharacter(ch)) {
+      return { error: `Invalid character: ${String(ch)}` };
+    }
+    if (!seen.has(ch)) {
+      seen.add(ch);
+      valid.push(ch);
+    }
+  }
+  return { characters: valid };
 }
 
 function parseScope(value) {
@@ -138,6 +170,130 @@ export function createApp({
 
     const results = db.searchCurriculum(q, { scope, limit });
     return res.json({ results, scope });
+  });
+
+  // --- Custom Units (Internal Parent Admin API, no auth required) ---
+
+  app.get('/api/custom-units', (req, res) => {
+    const units = db.listCustomUnits();
+    return res.json({ units });
+  });
+
+  app.get('/api/custom-units/:id', (req, res) => {
+    const unit = db.getCustomUnit(req.params.id);
+    if (!unit) {
+      return res.status(404).json({ error: 'Custom unit not found' });
+    }
+    return res.json({ unit });
+  });
+
+  app.post('/api/custom-units', (req, res) => {
+    const title = sanitizeString(req.body?.title, MAX_UNIT_TITLE_LENGTH);
+    if (!title) {
+      return res
+        .status(400)
+        .json({ error: `Unit title is required (1-${MAX_UNIT_TITLE_LENGTH} characters)` });
+    }
+
+    const description = sanitizeOptionalString(req.body?.description, MAX_UNIT_DESC_LENGTH);
+    if (description === null) {
+      return res
+        .status(400)
+        .json({ error: `Description must be at most ${MAX_UNIT_DESC_LENGTH} characters` });
+    }
+
+    let characters = [];
+    if (req.body?.characters !== undefined) {
+      const checked = validateCharacterList(req.body.characters);
+      if (checked.error) {
+        return res.status(400).json({ error: checked.error });
+      }
+      characters = checked.characters;
+    }
+
+    const unit = db.createCustomUnit({ title, description, characters });
+    return res.status(201).json({ unit });
+  });
+
+  app.patch('/api/custom-units/:id', (req, res) => {
+    const patch = {};
+
+    if (req.body?.title !== undefined) {
+      const title = sanitizeString(req.body.title, MAX_UNIT_TITLE_LENGTH);
+      if (!title) {
+        return res
+          .status(400)
+          .json({ error: `Unit title must be 1-${MAX_UNIT_TITLE_LENGTH} characters` });
+      }
+      patch.title = title;
+    }
+
+    if (req.body?.description !== undefined) {
+      const description = sanitizeOptionalString(req.body.description, MAX_UNIT_DESC_LENGTH);
+      if (description === null) {
+        return res
+          .status(400)
+          .json({ error: `Description must be at most ${MAX_UNIT_DESC_LENGTH} characters` });
+      }
+      patch.description = description;
+    }
+
+    if (req.body?.characters !== undefined) {
+      const checked = validateCharacterList(req.body.characters);
+      if (checked.error) {
+        return res.status(400).json({ error: checked.error });
+      }
+      patch.characters = checked.characters;
+    }
+
+    const unit = db.updateCustomUnit(req.params.id, patch);
+    if (!unit) {
+      return res.status(404).json({ error: 'Custom unit not found' });
+    }
+    return res.json({ unit });
+  });
+
+  app.post('/api/custom-units/:id/characters', (req, res) => {
+    const char = req.body?.char;
+    if (!isValidCharacter(char)) {
+      return res.status(400).json({ error: 'Invalid character' });
+    }
+
+    const existing = db.getCustomUnit(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Custom unit not found' });
+    }
+
+    const alreadyPresent = existing.characters.some((c) => c.char === char);
+    if (!alreadyPresent && existing.characters.length >= MAX_UNIT_CHARACTERS) {
+      return res
+        .status(400)
+        .json({ error: `A custom unit can contain at most ${MAX_UNIT_CHARACTERS} characters` });
+    }
+
+    const unit = db.addCharacterToCustomUnit(req.params.id, char);
+    return res.status(201).json({ unit });
+  });
+
+  app.delete('/api/custom-units/:id/characters/:char', (req, res) => {
+    const char = req.params.char;
+    if (!isValidCharacter(char)) {
+      return res.status(400).json({ error: 'Invalid character' });
+    }
+
+    const unit = db.removeCharacterFromCustomUnit(req.params.id, char);
+    if (!unit) {
+      return res.status(404).json({ error: 'Custom unit not found' });
+    }
+    return res.json({ unit });
+  });
+
+  app.delete('/api/custom-units/:id', (req, res) => {
+    const deleted = db.deleteCustomUnit(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Custom unit not found' });
+    }
+    return res.json({ deleted: true });
   });
 
   // List all profiles

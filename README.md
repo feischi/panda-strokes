@@ -7,7 +7,8 @@ A playful Vite + React + Tailwind CSS app with an Express + SQLite backend that 
 - **Full Primary School Curriculum (Grades 1A–6B):** Opens straight into Grade 1A (`一上`) with unit/lesson navigation, cross-grade character/pinyin/word search, and a toggle between **写字表 (2,486)** and **全部识字 (2,999)**.
 - **Chinese-Focused Metadata:** Pinyin, multi-pronunciation readings (`多音字`), stroke counts, clickable example words (`组词`), and example sentences (`例句`) with speech playback.
 - **100% Local Stroke Data:** Hanzi stroke order JSON files are bundled via `hanzi-writer-data` and served locally from `/strokes/:filename` — no external CDN dependency for stroke animations.
-- **Multi-Profile SQLite Persistence:** Learner profiles, star progress, unlocked character stickers, and practice session history stored in SQLite.
+- **Multi-Profile SQLite Persistence:** Learner profiles, star progress, unlocked character stickers, practice session history, and parent-created custom units stored in SQLite.
+- **Internal Parent Admin Page (`/admin`):** Visit `/admin` directly (no login required, intentionally unlinked from the homepage) to create, edit, reorder, and delete persisted custom units by searching existing characters in the curriculum.
 
 ## Local Development
 
@@ -57,6 +58,7 @@ The Node.js server exposes:
 - `GET /api/curriculum`, `GET /api/curriculum/books` — all 12 textbook volumes with per-profile progress stats (`?profileId=...&scope=xiezi|all`).
 - `GET /api/curriculum/books/:bookId` — units, lessons, and character metadata for a single textbook volume (`?scope=xiezi|all`).
 - `GET /api/curriculum/search` — search characters across all grades by hanzi, pinyin, or example words (`?q=...&scope=xiezi|all&limit=30`).
+- `GET /api/custom-units`, `POST /api/custom-units`, `PATCH /api/custom-units/:id`, `DELETE /api/custom-units/:id`, `POST /api/custom-units/:id/characters`, `DELETE /api/custom-units/:id/characters/:char` — manage persisted parent custom units.
 - `GET /api/profiles`, `POST /api/profiles`, `PATCH /api/profiles/:id`, `DELETE /api/profiles/:id` — learner profile management and preferences.
 - `GET /api/profiles/:id/progress`, `POST /api/profiles/:id/attempts`, `POST /api/profiles/:id/progress/import`, `DELETE /api/profiles/:id/progress` — character stars, unlocked stickers, and practice attempt history.
 
